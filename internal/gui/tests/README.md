@@ -2,9 +2,10 @@
 
 `plugin-discover-logo-size.test.cjs` checks that Discover's recommendation,
 ranking and cards give logos room while keeping an edge-to-edge picture inside
-the rounded tile. It also covers a wide picture, a line logo and a missing
-picture at desktop and narrow widths, in every language and in Chromium and
-WebKit. The API is faked; `MAGPIE_ASSETS` can select an older assets directory.
+all three rounded tiles. It also covers wide and line logos and verifies that
+ranking rows and cards draw a glyph when they have no icon or an image fails
+to load. The checks use desktop and narrow widths, every language, Chromium
+and WebKit. The API is faked; `MAGPIE_ASSETS` can select an older assets directory.
 
 `agent-details-ready.test.cjs` holds the first settings read and the lazy
 Long conversations module on the main window's Agents → Details path. It

@@ -1,6 +1,6 @@
 // Discover's logos stay readable in the recommendation, ranking and cards.
-// An edge-to-edge third-party image stays inside the rounded tile; a line
-// logo and a missing image still render. No network or live config.
+// An edge-to-edge third-party image stays inside each rounded tile. The
+// fallback paths for no icon and a failed image both draw a glyph.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -13,6 +13,7 @@ const listings = [
   { package: "example/line", name: "Line", icon: "cursor", providers: ["line"], npm: { version: "1.0.0", weekly: 200 } },
   { package: "example/missing", name: "Missing", icon: "file:missing.svg", providers: ["missing"], npm: { version: "1.0.0", weekly: 100 } },
   { package: "example/wide", name: "Wide", icon: "file:wide.svg", providers: ["wide"], npm: { version: "1.0.0", weekly: 50 } },
+  { package: "example/no-icon", name: "No icon", providers: ["no-icon"], npm: { version: "1.0.0", weekly: 25 } },
 ];
 const npm = Object.fromEntries(listings.map((l) => [l.package, l.npm]));
 const state = { bun: true, plugins: [] };
@@ -44,10 +45,11 @@ function serve(lang, theme) {
   };
 }
 
-// Read a tile's corner and centre as painted, including rounded clipping.
-async function pixels(page, tile) {
+// Sample the corners just inside the square picture's bounds, where the
+// tile's radius should cut in. Sample the top and centre for wide pictures.
+async function pixels(page, tile, inset = 0) {
   const shot = (await tile.screenshot()).toString("base64");
-  return page.evaluate(async (b64) => {
+  return page.evaluate(async ({ b64, inset }) => {
     const img = new Image();
     img.src = "data:image/png;base64," + b64;
     await img.decode();
@@ -56,18 +58,28 @@ async function pixels(page, tile) {
     const x = c.getContext("2d");
     x.drawImage(img, 0, 0);
     const pixel = (px, py) => [...x.getImageData(px, py, 1, 1).data];
-    const corner = c.width > 40 ? 3 : 2;
-    return { corner: pixel(corner, corner), top: pixel(Math.floor(c.width / 2) - 2, 5), centre: pixel(Math.floor(c.width / 2) - 2, Math.floor(c.height / 2)) };
-  }, shot);
+    const scale = devicePixelRatio;
+    const near = Math.floor((inset + 0.5) * scale);
+    const farX = c.width - 1 - near, farY = c.height - 1 - near;
+    const midX = Math.floor(c.width / 2 - 2 * scale);
+    const corners = [pixel(near, near), pixel(farX, near), pixel(near, farY), pixel(farX, farY)];
+    return { corners, top: pixel(midX, 5 * scale), centre: pixel(midX, Math.floor(c.height / 2)) };
+  }, { b64: shot, inset });
 }
+
+const red = ([r, g, b]) => r > 200 && g < 80 && b < 80;
+const blue = ([r, g, b]) => b > 200 && g < 80 && r < 80;
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   test(`${engine}: Discover's logos fit their rounded tiles`, async (t) => {
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
     t.after(() => browser.close());
     for (const [lang, theme] of [["en", "light"], ["zh", "dark"], ["zh-TW", "dark"], ["ja", "light"], ["de", "dark"]]) for (const width of [1180, 420]) {
-      await t.test(`${lang} ${width}`, async () => {
-        const context = await browser.newContext({ viewport: { width, height: 820 }, deviceScaleFactor: 1, reducedMotion: "reduce" });
+      await t.test(`${lang} ${width}`, async (subtest) => {
+        // Use enough height to keep the first card clear of the sticky
+        // install bar, and resolve the ranking tile's subpixel corner.
+        const context = await browser.newContext({ viewport: { width, height: 1000 }, deviceScaleFactor: 4, reducedMotion: "reduce" });
+        subtest.after(() => context.close());
         const page = await context.newPage();
         page.setDefaultTimeout(8000);
         page.setDefaultNavigationTimeout(60000);
@@ -79,7 +91,6 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const squareCard = view.locator('.pm-card[data-pkg="example/square"] .pm-logo');
         await squareCard.locator("img").waitFor();
         await page.waitForFunction(() => document.querySelector('.pm-card[data-pkg="example/square"] img')?.naturalWidth > 0);
-        await view.locator('.pm-card[data-pkg="example/missing"] .ic.generic').waitFor();
         await view.locator('.pm-card[data-pkg="example/line"] .ic .mask').waitFor();
         for (const selector of ['.pm-hero .pm-logo', '.pm-rrow[data-pkg="example/square"] .pm-logo', '.pm-card[data-pkg="example/square"] .pm-logo']) {
           const tile = view.locator(selector);
@@ -89,18 +100,34 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           });
           assert.ok(size.icon / size.box >= 0.8 && size.icon < size.box, `${selector}: logo ${size.icon} in ${size.box}`);
           assert.ok(Math.abs(size.left - size.right) < 1, `${selector}: logo is centred`);
+          const { corners, centre } = await pixels(page, tile, size.left);
+          assert.ok(red(centre), `${selector}: square picture is visible: ${centre}`);
+          assert.ok(corners.every((corner) => !red(corner) && !blue(corner)),
+            `${selector}: square picture escapes the rounded corners: ${JSON.stringify(corners)}`);
         }
-        const { corner, centre } = await pixels(page, view.locator('.pm-hero .pm-logo'));
-        assert.ok(!(corner[0] > 200 && corner[1] < 80 && corner[2] < 80), `square picture escapes the rounded corner: ${corner}`);
-        assert.ok(centre[0] > 200 && centre[1] < 80 && centre[2] < 80, `square picture is visible: ${centre}`);
         const wideRank = view.locator('.pm-rrow[data-pkg="example/wide"] .pm-logo');
         await wideRank.locator("img").waitFor();
         await page.waitForFunction(() => document.querySelector('.pm-rrow[data-pkg="example/wide"] img')?.naturalWidth > 0);
         const widePixels = await pixels(page, wideRank);
-        assert.ok(widePixels.centre[0] > 200 && widePixels.centre[1] < 80 && widePixels.centre[2] < 80, `wide picture is visible: ${widePixels.centre}`);
-        assert.ok(!(widePixels.top[0] > 200 && widePixels.top[1] < 80 && widePixels.top[2] < 80), `wide picture is not stretched to the tile: ${widePixels.top}`);
+        assert.ok(red(widePixels.centre), `wide picture is visible: ${widePixels.centre}`);
+        assert.ok(!red(widePixels.top), `wide picture is not stretched to the tile: ${widePixels.top}`);
+        for (const slot of [".pm-rrow", ".pm-card"]) {
+          for (const [pkg, fallback] of [["no-icon", ":scope > svg"], ["missing", ".ic.generic > svg"]]) {
+            const tile = view.locator(`${slot}[data-pkg="example/${pkg}"] .pm-logo`);
+            const glyph = tile.locator(fallback);
+            await glyph.waitFor();
+            assert.equal(await tile.locator("img").count(), 0, `${slot}: ${pkg} has no broken picture`);
+            const painted = await glyph.evaluate((svg) => {
+              const ink = svg.getBBox();
+              const box = svg.getBoundingClientRect();
+              const frame = svg.closest(".pm-logo").getBoundingClientRect();
+              return ink.width > 0 && ink.height > 0 && box.left >= frame.left && box.right <= frame.right &&
+                box.top >= frame.top && box.bottom <= frame.bottom;
+            });
+            assert.ok(painted, `${slot}: ${pkg} draws a glyph inside the frame`);
+          }
+        }
         assert.deepEqual(errors, []);
-        await context.close();
       });
     }
   });
