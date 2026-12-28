@@ -4,7 +4,8 @@
 // different heights. The owner, 12-20: 「Icon与文字靠上对齐会不会比较舒服？
 // 尤其是右边的文字折叠了这么多行，而且每一个行高都不一样」. A row's number,
 // logo and button sit at the top with the name, and the package is one
-// line, cut short, with the whole of it in its title. Every language, wide
+// line, cut short, with the whole of it in its title. Discover's pictures
+// fill their tiles up to the rounded corners (#6618). Every language, wide
 // and narrow, both engines; the API is faked.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
@@ -16,9 +17,9 @@ const assets = path.resolve(__dirname, "../assets");
 const WB = "@magpie-community/opencode-workbuddy-auth", WB2 = "@someone-else/opencode-workbuddy-auth-with-a-long-name";
 const Z = "@magpie-community/opencode-zcode-auth";
 const listings = () => [
-  { package: WB, name: "WorkBuddy", providers: ["workbuddy"], community: true, summary: { en: "WorkBuddy." } },
+  { package: WB, name: "WorkBuddy", icon: "workbuddy-color", providers: ["workbuddy"], community: true, summary: { en: "WorkBuddy." } },
   { package: WB2, name: "WorkBuddy", providers: ["workbuddy2"], summary: { en: "Another WorkBuddy." } },
-  { package: Z, name: "ZCode", providers: ["zcode"], community: true, summary: { en: "ZCode." } },
+  { package: Z, name: "ZCode", icon: "zcode", providers: ["zcode"], community: true, summary: { en: "ZCode." } },
 ];
 const npm = { [WB]: { version: "0.2.78", weekly: 10 }, [WB2]: { version: "0.1.0", weekly: 5 }, [Z]: { version: "0.1.87", weekly: 20 } };
 const counts = { [WB]: { users: 100000, likes: 192 }, [WB2]: { users: 40, likes: 3 }, [Z]: { users: 55000, likes: 29 } };
@@ -56,7 +57,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
   test(engine + ": a rank's number, logo and button sit at the top with its name", async (t) => {
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
     t.after(() => browser.close());
-    for (const lang of ["en", "zh", "zh-TW", "ja", "de"]) for (const width of [1180, 420]) {
+    for (const lang of ["en", "zh", "zh-TW", "ja", "de", "ko"]) for (const width of [1180, 420]) {
       await t.test(`${lang} ${width}`, async () => {
         const ctx = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: "reduce" });
         const page = await ctx.newPage();
@@ -68,6 +69,23 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.goto("http://magpie.test/?view=plugins");
         const view = page.locator("#view-plugins");
         await view.locator(".pm-recs .pm-rank .pm-rrow .pm-source").first().waitFor();
+        // Measure the picture itself: a second inset on a solid mark can
+        // leave the icon box the right size but the picture too small.
+        for (const [where, size] of [[".pm-hero", 44], [".pm-rank", 28], [".pm-card", 36]]) {
+          const logo = await view.locator(where + " .pm-logo > .ic").first().evaluate((ic) => {
+            const tile = ic.parentElement, box = tile.getBoundingClientRect();
+            const pic = ic.querySelector("img, .mask").getBoundingClientRect();
+            return {
+              width: box.width, height: box.height, radius: parseFloat(getComputedStyle(tile).borderTopLeftRadius),
+              gaps: [pic.left - box.left, box.right - pic.right, pic.top - box.top, box.bottom - pic.bottom],
+            };
+          });
+          assert.deepEqual([logo.width, logo.height], [size, size], where);
+          // The inset to the arc on the diagonal is r - r/√2.
+          for (const gap of logo.gaps) {
+            assert.ok(gap >= logo.radius * (1 - Math.SQRT1_2) && Math.abs(gap - size * .09) < .1, where + " " + JSON.stringify(logo));
+          }
+        }
         const rows = await view.locator(".pm-recs .pm-rank .pm-rrow").evaluateAll((rs) => rs.map((r) => {
           const top = (s) => r.querySelector(s).getBoundingClientRect().top;
           const num = r.querySelector(".pm-rnum").getBoundingClientRect(), logo = r.querySelector(".pm-logo").getBoundingClientRect();
